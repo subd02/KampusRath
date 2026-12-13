@@ -21,9 +21,20 @@ try {
     await btn('Join ride').waitFor();
     await page.evaluate(() => document.fonts.ready);
     await check();
+    const verifySummary = async () => {
+      const seats = await page.locator('.seats span').allTextContents();
+      const total = seats.reduce((sum, label) => sum + parseInt(label, 10), 0);
+      const summary = page.locator('.departureStats');
+      assert.equal(await summary.isVisible(), width > 890);
+      assert.equal(await summary.locator('strong').last().textContent(), String(total));
+      assert.equal(await summary.locator('strong').first().textContent(),
+        await page.locator('.time strong').first().textContent());
+    };
+    await verifySummary();
     if (process.env.CAPTURE) await page.screenshot({ path: process.env.CAPTURE + width + '.png' });
     await btn('Airport').click();
     assert.equal(await page.locator('.ride').count(), 4);
+    await verifySummary();
     await btn('All rides').click();
     await btn('Filters').click();
     await page.getByLabel('Women only').check();

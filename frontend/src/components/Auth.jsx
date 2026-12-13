@@ -40,7 +40,7 @@ function GoogleLogin() {
       <div className="form justify-center min-h-[360px]">
         <Script src="https://accounts.google.com/gsi/client" onReady={render}
           onError={() => { setStatus(''); setError('Google sign-in could not load. Open this page in Chrome or Safari and reload.'); }} />
-        <span className="text-sm font-semibold text-[#007650]">KIIT Bhubaneswar</span>
+        <span className="text-sm font-semibold text-[var(--green)]">KIIT Bhubaneswar</span>
         <h1>KIIT sign in</h1>
         <p>Choose your <strong>@kiit.ac.in</strong> Google account to find a ride or share a cab.</p>
         <div ref={button} className="w-full min-h-10" />

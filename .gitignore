@@ -1,0 +1,13 @@
+.aws-sam/
+.venv/
+.env*
+!.env.example
+samconfig.toml
+node_modules/
+.next/
+.next-hosted/
+.export-*/
+release/
+out/
+*.tsbuildinfo
+*.log

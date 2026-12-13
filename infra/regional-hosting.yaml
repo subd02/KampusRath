@@ -1,0 +1,88 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Regional HTTPS hosting for the KIIT static export using a private release bucket
+Parameters:
+  AssetsBucket:
+    Type: String
+    AllowedPattern: 'kampusrath-kiit-web-assets-[a-z0-9]+'
+Resources:
+  Site:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
+  StaticFiles:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: nodejs20.x
+      Handler: index.handler
+      MemorySize: 512
+      Timeout: 15
+      Environment:
+        Variables:
+          BUCKET: !Ref AssetsBucket
+          ACCOUNT: !Ref AWS::AccountId
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${AssetsBucket}/web/*'
+      Events:
+        Home:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Site
+            Method: GET
+            Path: /
+        Assets:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Site
+            Method: GET
+            Path: /{proxy+}
+      InlineCode: |
+        const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
+        const s3 = new S3Client({ maxAttempts: 2 });
+        const types = {
+          html: 'text/html; charset=utf-8', css: 'text/css', js: 'application/javascript',
+          txt: 'text/plain; charset=utf-8', woff2: 'font/woff2', png: 'image/png',
+          svg: 'image/svg+xml', json: 'application/json', jpg: 'image/jpeg', webp: 'image/webp'
+        };
+        const missing = { statusCode: 404, body: 'Not found' };
+        exports.handler = async ({ rawPath }) => {
+          // Next.js includes route groups such as (auth) in static chunk names.
+          rawPath = rawPath.replace(/%28/g, '(').replace(/%29/g, ')').replace(/%21/g, '!');
+          if (!/^\/[A-Za-z0-9_!()./-]*$/.test(rawPath) || rawPath.split('/').includes('..')) return missing;
+          let path = rawPath === '/' ? 'board.html' : rawPath.slice(1);
+          if (/^(board|find-group|my-trips|sign-in|sign-up|verify)\/?$/.test(path))
+            path = path.replace(/\/$/, '') + '.html';
+          const extension = path.split('.').pop();
+          if (!Object.hasOwn(types, extension)) return missing;
+          try {
+            const file = await s3.send(new GetObjectCommand({
+              Bucket: process.env.BUCKET, Key: 'web/' + path, ExpectedBucketOwner: process.env.ACCOUNT
+            }));
+            return {
+              statusCode: 200, isBase64Encoded: true,
+              headers: {
+                'Content-Type': types[extension], 'X-Content-Type-Options': 'nosniff',
+                'Strict-Transport-Security': 'max-age=31536000',
+                'X-Frame-Options': 'DENY', 'Referrer-Policy': 'strict-origin-when-cross-origin',
+                'Cache-Control': path.startsWith('_next/static/') ? 'public,max-age=31536000,immutable' : 'no-store'
+              },
+              body: await file.Body.transformToString('base64')
+            };
+          } catch (error) {
+            if (['NoSuchKey','AccessDenied'].includes(error.name)) return missing;
+            console.error(error.name);
+            return { statusCode: 502, body: 'Site unavailable' };
+          }
+        };
+Outputs:
+  Bucket:
+    Value: !Ref AssetsBucket
+  Origin:
+    Value: !Sub 'https://${Site}.execute-api.${AWS::Region}.${AWS::URLSuffix}'

@@ -1,0 +1,410 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: KampusRath campus ride sharing
+
+Parameters:
+  GoogleClientId:
+    Type: String
+    Default: '555372659527-e9j11c39pck4nfmfhtb71l90j79p5e89.apps.googleusercontent.com'
+    AllowedPattern: '[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com'
+  CampusDomain:
+    Type: String
+    Default: kiit.ac.in
+    AllowedValues: [kiit.ac.in]
+    Description: Exact campus email domain in lowercase, without the at sign
+    AllowedPattern: '([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
+    MaxLength: 253
+  WebOrigin:
+    Type: String
+    Default: http://localhost:3000
+    AllowedPattern: 'https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?|http://localhost:[0-9]{1,5}'
+  SenderEmail:
+    Type: String
+    Description: SES verified sender in the deployment region
+    AllowedPattern: '[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+  ModeratorEmail:
+    Type: String
+    Description: Campus moderation mailbox
+    AllowedPattern: '[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    CodeUri: backend/
+    Timeout: 10
+    MemorySize: 256
+    LoggingConfig:
+      LogFormat: JSON
+
+Resources:
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: 'userId'
+          AttributeType: S
+      KeySchema:
+        - AttributeName: 'userId'
+          KeyType: HASH
+
+  SharedRidesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: 'destination'
+          AttributeType: S
+        - AttributeName: 'departureTime#rideId'
+          AttributeType: S
+      KeySchema:
+        - AttributeName: 'destination'
+          KeyType: HASH
+        - AttributeName: 'departureTime#rideId'
+          KeyType: RANGE
+
+  ReportsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: 'reportId'
+          AttributeType: S
+      KeySchema:
+        - AttributeName: 'reportId'
+          KeyType: HASH
+
+  PreSignupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/preSignup.handler
+      Timeout: 5
+      Environment:
+        Variables:
+          CAMPUS_DOMAIN: !Ref CampusDomain
+
+  CampusPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UsernameAttributes: [email]
+      UsernameConfiguration:
+        CaseSensitive: false
+      AutoVerifiedAttributes: [email]
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate: [email]
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      LambdaConfig:
+        PreSignUp: !GetAtt PreSignupFunction.Arn
+
+  AllowCampusSignup:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PreSignupFunction
+      Action: lambda:InvokeFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt CampusPool.Arn
+
+  CampusClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref CampusPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      ReadAttributes: [email, email_verified, name]
+      WriteAttributes: [email, name]
+      IdTokenValidity: 15
+      AccessTokenValidity: 15
+      RefreshTokenValidity: 7
+      TokenValidityUnits:
+        IdToken: minutes
+        AccessToken: minutes
+        RefreshToken: days
+
+  CampusTokenFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/campusToken.handler
+      Environment:
+        Variables:
+          GOOGLE_CLIENT_ID: !Ref GoogleClientId
+          POOL_ISSUER: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${CampusPool}'
+          POOL_CLIENT_ID: !Ref CampusClient
+
+  RideApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: v1
+      OpenApiVersion: 3.0.1
+      EndpointConfiguration: REGIONAL
+      Cors:
+        AllowOrigin: !Sub "'${WebOrigin}'"
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Authorization,Content-Type'"
+      Auth:
+        DefaultAuthorizer: CampusAuthorizer
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          CampusAuthorizer:
+            FunctionArn: !GetAtt CampusTokenFunction.Arn
+            FunctionPayloadType: TOKEN
+            Identity:
+              Header: Authorization
+              ReauthorizeEvery: 0
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${WebOrigin}'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${WebOrigin}'"
+
+  ReminderGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+
+  ReminderExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt ReminderGroup.Arn
+      Policies:
+        - PolicyName: InvokeReminder
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt SendReminderFunction.Arn
+
+  CreateOrMatchRideFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/createOrMatchRide.handler
+      Timeout: 25
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          RIDES_TABLE: !Ref SharedRidesTable
+          CAMPUS_DOMAIN: !Ref CampusDomain
+          WEB_ORIGIN: !Ref WebOrigin
+          REMINDER_GROUP: !Ref ReminderGroup
+          REMINDER_FUNCTION_ARN: !GetAtt SendReminderFunction.Arn
+          REMINDER_ROLE_ARN: !GetAtt ReminderExecutionRole.Arn
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt UsersTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
+              Resource: !GetAtt SharedRidesTable.Arn
+            - Effect: Allow
+              Action: [geo-routes:CalculateRouteMatrix, geo-routes:OptimizeWaypoints]
+              Resource: !Sub arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default
+            - Effect: Allow
+              Action: scheduler:CreateSchedule
+              Resource: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ReminderGroup}/ride-*
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt ReminderExecutionRole.Arn
+              Condition:
+                StringEquals:
+                  iam:PassedToService: scheduler.amazonaws.com
+      Events:
+        saveProfile:
+          Type: Api
+          Properties:
+            RestApiId: !Ref RideApi
+            Path: /profile
+            Method: POST
+        createOrMatchRide:
+          Type: Api
+          Properties:
+            RestApiId: !Ref RideApi
+            Path: /rides
+            Method: POST
+
+  GetRidesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/getRides.handler
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          RIDES_TABLE: !Ref SharedRidesTable
+          CAMPUS_DOMAIN: !Ref CampusDomain
+          WEB_ORIGIN: !Ref WebOrigin
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt UsersTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource: !GetAtt SharedRidesTable.Arn
+      Events:
+        getRides:
+          Type: Api
+          Properties:
+            RestApiId: !Ref RideApi
+            Path: /rides
+            Method: GET
+
+  JoinRideFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/joinRide.handler
+      Timeout: 25
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          RIDES_TABLE: !Ref SharedRidesTable
+          CAMPUS_DOMAIN: !Ref CampusDomain
+          WEB_ORIGIN: !Ref WebOrigin
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt UsersTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
+              Resource: !GetAtt SharedRidesTable.Arn
+            - Effect: Allow
+              Action: [geo-routes:CalculateRouteMatrix, geo-routes:OptimizeWaypoints]
+              Resource: !Sub arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default
+      Events:
+        joinRide:
+          Type: Api
+          Properties:
+            RestApiId: !Ref RideApi
+            Path: /rides/join
+            Method: POST
+
+  ReportUserFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/reportUser.handler
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          RIDES_TABLE: !Ref SharedRidesTable
+          CAMPUS_DOMAIN: !Ref CampusDomain
+          WEB_ORIGIN: !Ref WebOrigin
+          SENDER_EMAIL: !Ref SenderEmail
+          REPORTS_TABLE: !Ref ReportsTable
+          MODERATOR_EMAIL: !Ref ModeratorEmail
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt SharedRidesTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:UpdateItem]
+              Resource: !GetAtt ReportsTable.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref SenderEmail
+                ForAllValues:StringEquals:
+                  ses:Recipients: !Ref ModeratorEmail
+      Events:
+        reportUser:
+          Type: Api
+          Properties:
+            RestApiId: !Ref RideApi
+            Path: /reports
+            Method: POST
+
+  SendReminderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/sendReminder.handler
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          RIDES_TABLE: !Ref SharedRidesTable
+          CAMPUS_DOMAIN: !Ref CampusDomain
+          SENDER_EMAIL: !Ref SenderEmail
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt UsersTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt SharedRidesTable.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref SenderEmail
+                ForAllValues:StringLike:
+                  ses:Recipients: !Sub '*@${CampusDomain}'
+
+Outputs:
+  GoogleClientId:
+    Value: !Ref GoogleClientId
+  ApiUrl:
+    Value: !Sub https://${RideApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1
+  Region:
+    Value: !Ref AWS::Region
+  UserPoolId:
+    Value: !Ref CampusPool
+  UserPoolClientId:
+    Value: !Ref CampusClient
+  CampusEmailDomain:
+    Value: !Ref CampusDomain
+  UsersTableName:
+    Value: !Ref UsersTable
+  SharedRidesTableName:
+    Value: !Ref SharedRidesTable
+  ReportsTableName:
+    Value: !Ref ReportsTable

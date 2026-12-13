@@ -1,0 +1,21 @@
+{
+  "name": "kampusrath-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "node": "20.x"
+  },
+  "scripts": {
+    "test": "node --test ../tests/unit/backend.test.js",
+    "seed": "node ../scripts/seed.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "3.1189.0",
+    "@aws-sdk/client-geo-routes": "3.1189.0",
+    "@aws-sdk/client-scheduler": "3.1189.0",
+    "@aws-sdk/client-ses": "3.1189.0",
+    "@aws-sdk/lib-dynamodb": "3.1189.0",
+    "jose": "6.3.1"
+  }
+}

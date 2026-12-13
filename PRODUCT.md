@@ -1,0 +1,2 @@
+# KampusRath
+A responsive web app for KIIT students and staff catching trains or flights from Bhubaneswar. The term-break board should let someone compare departures quickly and reserve a seat. Find Group uses a campus pickup and a flexible time. My Trips holds the passenger record, coordination and safety actions. Require verified KIIT email in live mode. Never take payment. Keep the local demo separate from real rides, messages and accounts. Assume phone use with luggage and desktop judging. Prioritize readable times in IST, plain English, keyboard access and privacy.
